@@ -5,14 +5,18 @@ struct UninstallerView: View {
     @StateObject private var viewModel = UninstallerViewModel()
 
     var body: some View {
-        NavigationStack {
-            AppListView(viewModel: viewModel)
-                .navigationTitle("Uninstaller")
-                .navigationDestination(for: InstalledApp.self) { app in
-                    AppDetailView(app: app)
-                }
-        }
-        .task { await viewModel.load() }
+        // Intentionally NOT wrapped in NavigationStack — this view is pushed
+        // onto Dashboard's NavigationStack, and a nested stack on macOS swallows
+        // the outer push (the inner one takes over the toolbar/back navigation,
+        // so the user clicks "Applications" and the page never appears). The
+        // `.navigationDestination` below binds to Dashboard's outer stack and
+        // handles AppList → AppDetail drill from there.
+        AppListView(viewModel: viewModel)
+            .navigationTitle("Applications")
+            .navigationDestination(for: InstalledApp.self) { app in
+                AppDetailView(app: app)
+            }
+            .task { await viewModel.load() }
     }
 }
 
@@ -129,5 +133,11 @@ private struct DetailRow: View {
 }
 
 #Preview {
-    UninstallerView().frame(width: 800, height: 600)
+    // UninstallerView no longer owns a NavigationStack, so the standalone
+    // preview needs to provide one (in the running app it's provided by
+    // DashboardView's NavigationStack).
+    NavigationStack {
+        UninstallerView()
+    }
+    .frame(width: 800, height: 600)
 }

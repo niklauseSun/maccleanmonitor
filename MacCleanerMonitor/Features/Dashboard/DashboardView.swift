@@ -8,17 +8,39 @@ struct DashboardView: View {
         case failed(String)
     }
 
+    /// Top-level destinations reachable from the Dashboard. Lives on
+    /// `DashboardView`'s NavigationStack; each case pushes the owning feature
+    /// view. `UninstallerView` keeps its own inner NavigationStack for the
+    /// list→detail drill, which nests fine inside this outer one.
+    enum Route: Hashable {
+        case uninstaller
+        case cleaner
+        case monitor
+        case history
+    }
+
     @State private var state: LoadState = .idle
     private let diskService = DiskService()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                header
-                diskSection
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    header
+                    diskSection
+                    toolsSection
+                }
+                .padding()
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .uninstaller: UninstallerView()
+                case .cleaner:     CleanerView()
+                case .monitor:     MonitorView()
+                case .history:     HistoryView()
+                }
+            }
         }
         .task { await load() }
     }
@@ -60,6 +82,47 @@ struct DashboardView: View {
         }
     }
 
+    private var toolsSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Tools")
+                .font(.title2.bold())
+            LazyVGrid(
+                columns: [GridItem(.flexible(), spacing: 12),
+                          GridItem(.flexible(), spacing: 12)],
+                spacing: 12
+            ) {
+                ToolTile(
+                    route: .uninstaller,
+                    title: "Applications",
+                    subtitle: "Browse installed apps and uninstall them safely.",
+                    systemImage: "square.grid.2x2.fill",
+                    tint: .blue
+                )
+                ToolTile(
+                    route: .cleaner,
+                    title: "Cleaner",
+                    subtitle: "Scan caches, logs, and large files for review.",
+                    systemImage: "sparkles",
+                    tint: .green
+                )
+                ToolTile(
+                    route: .monitor,
+                    title: "Monitor",
+                    subtitle: "Live CPU, memory, disk, and network statistics.",
+                    systemImage: "gauge.with.dots.needle.50percent",
+                    tint: .orange
+                )
+                ToolTile(
+                    route: .history,
+                    title: "History",
+                    subtitle: "Past clean and uninstall actions.",
+                    systemImage: "clock.arrow.circlepath",
+                    tint: .purple
+                )
+            }
+        }
+    }
+
     private func load() async {
         state = .loading
         do {
@@ -68,6 +131,46 @@ struct DashboardView: View {
         } catch {
             state = .failed(error.localizedDescription)
         }
+    }
+}
+
+private struct ToolTile: View {
+    let route: DashboardView.Route
+    let title: String
+    let subtitle: String
+    let systemImage: String
+    let tint: Color
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: systemImage)
+                    .font(.title2)
+                    .foregroundStyle(tint)
+                    .frame(width: 36, height: 36)
+                    .background(tint.opacity(0.15),
+                                in: RoundedRectangle(cornerRadius: 8))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.headline)
+                    Text(subtitle)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .foregroundStyle(.tertiary)
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            // macOS NavigationLink + `.buttonStyle(.plain)` only hit-tests
+            // the visible glyphs/text by default; whitespace and the Spacer
+            // swallow clicks. `.contentShape` makes the entire card clickable.
+            .contentShape(RoundedRectangle(cornerRadius: 10))
+        }
+        .buttonStyle(.plain)
     }
 }
 

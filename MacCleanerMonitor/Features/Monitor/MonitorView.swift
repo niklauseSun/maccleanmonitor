@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct MonitorView: View {
     // The coordinator is a singleton; @ObservedObject hooks into its
@@ -38,7 +39,7 @@ struct MonitorView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("CPU").font(.title2.bold())
             if let usage = coordinator.cpu {
-                CPUCard(usage: usage)
+                CPUCard(usage: usage, info: coordinator.cpuInfo)
             } else {
                 PendingCard(message: "Sampling CPU…")
             }
@@ -53,6 +54,14 @@ struct MonitorView: View {
                 MemoryCard(usage: usage)
             } else {
                 PendingCard(message: "Sampling memory…")
+            }
+            // Process list takes longer to populate (samples every 2 ticks
+            // = 2 s). Show a placeholder so the user can tell "still
+            // computing" apart from "broken / empty".
+            if let processes = coordinator.processes {
+                ProcessMemoryCard(sample: processes)
+            } else {
+                PendingCard(message: "Listing processes by memory…")
             }
         }
     }
@@ -72,6 +81,7 @@ struct MonitorView: View {
 
 private struct CPUCard: View {
     let usage: CPUUsage
+    let info: CPUInfo
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -87,36 +97,76 @@ private struct CPUCard: View {
             ProgressView(value: usage.totalUsage)
                 .tint(color(for: usage.totalUsage))
 
+            // CPU chip / topology summary — e.g. "Apple M3 Pro · 12 cores (8P + 4E)"
+            Text(info.summary)
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+
             if !usage.perCoreUsage.isEmpty {
                 Divider()
-                Text("Per Core")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                LazyVGrid(
-                    columns: [GridItem(.adaptive(minimum: 110), spacing: 10)],
-                    spacing: 8
-                ) {
-                    ForEach(usage.perCoreUsage.indices, id: \.self) { idx in
-                        let fraction = usage.perCoreUsage[idx]
-                        VStack(alignment: .leading, spacing: 2) {
-                            HStack {
-                                Text("#\(idx)")
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Text(percent(fraction))
-                                    .font(.caption2.monospacedDigit())
-                            }
-                            ProgressView(value: fraction)
-                                .tint(color(for: fraction))
-                        }
-                    }
+                if info.hasPerformanceEfficiencySplit {
+                    perfEffGroupedCores
+                } else {
+                    flatCoreGrid(label: "Per Core",
+                                 range: 0..<usage.perCoreUsage.count)
                 }
             }
         }
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    /// Apple Silicon layout: two clearly-labeled groups for P-cores and E-cores.
+    /// Order matches `host_processor_info` — perflevel0 (P) first, then
+    /// perflevel1 (E) — so the slice math against `usage.perCoreUsage` lines up.
+    private var perfEffGroupedCores: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            let perfEnd = info.performanceCores
+            let effEnd = perfEnd + info.efficiencyCores
+            flatCoreGrid(label: "Performance cores · \(info.performanceCores)",
+                         range: 0..<perfEnd)
+            flatCoreGrid(label: "Efficiency cores · \(info.efficiencyCores)",
+                         range: perfEnd..<min(effEnd, usage.perCoreUsage.count))
+        }
+    }
+
+    /// One labeled grid of small per-core bars.
+    @ViewBuilder
+    private func flatCoreGrid(label: String, range: Range<Int>) -> some View {
+        if !range.isEmpty {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(label)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                LazyVGrid(
+                    columns: [GridItem(.adaptive(minimum: 110), spacing: 10)],
+                    spacing: 8
+                ) {
+                    ForEach(Array(range), id: \.self) { idx in
+                        coreCell(at: idx)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func coreCell(at idx: Int) -> some View {
+        let fraction = usage.perCoreUsage[idx]
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(info.coreLabel(at: idx))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(percent(fraction))
+                    .font(.caption2.monospacedDigit())
+            }
+            ProgressView(value: fraction)
+                .tint(color(for: fraction))
+        }
     }
 
     private func percent(_ value: Double) -> String {
@@ -240,6 +290,109 @@ private struct PendingCard: View {
         .padding()
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+}
+
+private struct ProcessMemoryCard: View {
+    let sample: ProcessSample
+
+    /// Cap on visible rows. ProcessService returns up to 50; the UI typically
+    /// shows fewer to keep the card visually balanced with the memory card
+    /// above it. Users can spawn Activity Monitor for the full list.
+    private static let visibleRows = 20
+
+    private static let byteFormatter: ByteCountFormatter = {
+        let f = ByteCountFormatter()
+        f.allowedUnits = [.useMB, .useGB]
+        f.countStyle = .memory
+        return f
+    }()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Top processes by memory",
+                      systemImage: "list.bullet.rectangle")
+                    .font(.headline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(visible.count) of \(sample.processes.count)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+
+            // Column header
+            HStack(spacing: 8) {
+                Text("Process")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.tertiary)
+                Spacer()
+                Text("Memory")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 80, alignment: .trailing)
+                Text("PID")
+                    .font(.caption2.bold())
+                    .foregroundStyle(.tertiary)
+                    .frame(width: 60, alignment: .trailing)
+            }
+
+            Divider()
+
+            ForEach(visible) { row in
+                ProcessRow(row: row, byteFormatter: Self.byteFormatter)
+            }
+
+            Divider()
+            HStack {
+                Spacer()
+                Button {
+                    revealActivityMonitor()
+                } label: {
+                    Label("Open Activity Monitor", systemImage: "arrow.up.right.square")
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+            }
+        }
+        .padding()
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var visible: [ProcessInfoSample] {
+        Array(sample.processes.prefix(Self.visibleRows))
+    }
+
+    /// Opens Activity Monitor.app via NSWorkspace. We never call kill /
+    /// terminate ourselves — users get the system tool to act on processes.
+    private func revealActivityMonitor() {
+        let url = URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app")
+        NSWorkspace.shared.open(url)
+    }
+}
+
+private struct ProcessRow: View {
+    let row: ProcessInfoSample
+    let byteFormatter: ByteCountFormatter
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(row.name)
+                .font(.callout)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(row.executablePath)
+            Spacer()
+            Text(byteFormatter.string(fromByteCount: Int64(row.memoryBytes)))
+                .font(.callout.monospacedDigit())
+                .frame(width: 80, alignment: .trailing)
+            Text("\(row.pid)")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.tertiary)
+                .frame(width: 60, alignment: .trailing)
+        }
+        .padding(.vertical, 1)
     }
 }
 

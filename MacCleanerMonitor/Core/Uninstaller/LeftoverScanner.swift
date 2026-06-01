@@ -36,7 +36,11 @@ struct LeftoverScanner: Sendable {
     ]
 
     init(homeDirectory: URL? = nil) {
-        let base = homeDirectory ?? FileManager.default.homeDirectoryForCurrentUser
+        // Default to `URL.realUserHome` (NOT
+        // `FileManager.homeDirectoryForCurrentUser`) — see UserHomeDirectory.swift.
+        // Otherwise the scanner walks the sandbox container fake-home and
+        // returns 0 leftovers for every app, breaking the Uninstall preview.
+        let base = homeDirectory ?? URL.realUserHome
         self.homeDirectory = base.standardizedFileURL.resolvingSymlinksInPath()
     }
 

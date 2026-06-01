@@ -2,11 +2,20 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- App Sandbox: required for distribution and good security hygiene. -->
-	<!-- Disable temporarily for development if you need to scan ~/Library     -->
-	<!-- without granting Full Disk Access; do NOT ship sandbox=false.         -->
+	<!-- App Sandbox: DISABLED for local development.                            -->
+	<!--                                                                         -->
+	<!-- Why off: under sandbox the process sees a faked home at                 -->
+	<!-- ~/Library/Containers/<bundleID>/Data/ which is empty, so the scanners   -->
+	<!-- (LeftoverScanner, AppCacheCalculator) find no caches / leftovers, and   -->
+	<!-- per-app cache size + "Clear cache" buttons can never render.            -->
+	<!--                                                                         -->
+	<!-- Before shipping / notarization: set this back to <true/> and add a      -->
+	<!-- Full Disk Access guidance card (Docs/permissions.md → FDA section).     -->
+	<!-- The code already routes through `URL.realUserHome` so re-enabling       -->
+	<!-- sandbox + getting FDA will Just Work — only the entitlement here needs  -->
+	<!-- to flip.                                                                -->
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
+	<false/>
 
 	<!-- User-picked folders read+write — enables the scan-scope picker UX. -->
 	<key>com.apple.security.files.user-selected.read-write</key>

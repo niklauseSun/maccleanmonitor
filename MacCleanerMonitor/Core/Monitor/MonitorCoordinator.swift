@@ -36,6 +36,16 @@ final class MonitorCoordinator: ObservableObject {
     @Published private(set) var memory: MemoryUsage?
     @Published private(set) var disk: DiskUsage?
     @Published private(set) var network: NetworkUsage?
+    /// Per-process memory list. Sampled less often than CPU/memory — process
+    /// enumeration is ~100 syscalls and gets stale much slower than mach
+    /// counters, so refreshing every 2 ticks (default 2 s) is plenty.
+    @Published private(set) var processes: ProcessSample?
+
+    /// CPU hardware topology (brand, P/E core counts). Hardware-constant —
+    /// read once via sysctl at coordinator init, never changes during the
+    /// process lifetime. UI uses this to label per-core readings with
+    /// "P1"/"E1" tags and show the chip name in the CPU card header.
+    nonisolated let cpuInfo: CPUInfo = .current
 
     nonisolated let interval: TimeInterval
 
@@ -43,6 +53,7 @@ final class MonitorCoordinator: ObservableObject {
     private let memoryService = MemoryService()
     private let diskService = DiskService()
     private let networkService = NetworkService()
+    private let processService = ProcessService()
 
     private var subscriberCount: Int = 0
     private var samplingTask: Task<Void, Never>?
@@ -94,26 +105,46 @@ final class MonitorCoordinator: ObservableObject {
         // CPU baseline — delta needs two reads.
         _ = try? await cpuService.sample()
 
+        var tick: UInt = 0
         while !Task.isCancelled {
             let cpuValue = try? await cpuService.sample()
             let memValue = try? memoryService.sample()
             let diskValue = try? diskService.bootVolume()
             let netValue = try? await networkService.sample()
 
-            await self.apply(cpu: cpuValue, memory: memValue, disk: diskValue, network: netValue)
+            // Process list refreshes every 2 ticks (default 2 s). It's ~100
+            // syscalls so worth throttling, and per-process memory drifts
+            // slowly enough that 2 s feels real-time.
+            let procValue: ProcessSample?
+            if tick.isMultiple(of: 2) {
+                procValue = try? await processService.sample()
+            } else {
+                procValue = nil
+            }
+
+            await self.apply(cpu: cpuValue,
+                             memory: memValue,
+                             disk: diskValue,
+                             network: netValue,
+                             processes: procValue)
 
             try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
+            tick &+= 1
         }
     }
 
     private func apply(cpu: CPUUsage?,
                        memory: MemoryUsage?,
                        disk: DiskUsage?,
-                       network: NetworkUsage?) {
+                       network: NetworkUsage?,
+                       processes: ProcessSample?) {
         if let cpu { self.cpu = cpu }
         if let memory { self.memory = memory }
         if let disk { self.disk = disk }
         if let network { self.network = network }
+        // Only overwrite `processes` on ticks where we actually sampled — nil
+        // here means "didn't run this tick", not "list empty".
+        if let processes { self.processes = processes }
     }
 
     private static let log = Logger(subsystem: "MacCleanerMonitor", category: "monitor.coordinator")

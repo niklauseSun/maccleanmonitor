@@ -108,19 +108,25 @@ final class AppBundleReaderTests: XCTestCase {
         ])
         let app = try reader.read(at: url)
         XCTAssertNil(app.bundleIdentifier)
-        XCTAssertFalse(app.isSystemApp, "no Apple prefix → not system")
+        XCTAssertFalse(app.isSystemApp, "path is under temp dir → not system")
     }
 
     // MARK: - System app detection
 
-    func test_appleBundleID_flaggedAsSystem() throws {
-        let url = try makeFakeApp(name: "FakeSafari", plist: [
-            "CFBundleIdentifier": "com.apple.Safari",
-            "CFBundleName": "Safari",
+    func test_appleBundleID_aloneIsNotSystem_xcodeRegression() throws {
+        // Apple-authored apps installable into /Applications (Xcode, Pages,
+        // Keynote, GarageBand, iMovie, Final Cut Pro, Logic Pro, …) all carry
+        // `com.apple.*` bundle IDs and are user-removable. They MUST NOT be
+        // flagged as system based on bundle ID alone. Path is the only signal.
+        let url = try makeFakeApp(name: "FakeXcode", plist: [
+            "CFBundleIdentifier": "com.apple.dt.Xcode",
+            "CFBundleName": "Xcode",
         ])
         let app = try reader.read(at: url)
-        XCTAssertTrue(app.isSystemApp, "com.apple.* bundle ID flags as system")
-        XCTAssertFalse(app.canUninstall, "system app cannot be uninstalled")
+        XCTAssertFalse(app.isSystemApp,
+                       "com.apple.* bundle ID in /Applications/ is NOT system — Xcode is removable")
+        XCTAssertTrue(app.canUninstall,
+                      "user must be allowed to uninstall Xcode-like Apple apps")
     }
 
     func test_isSystemApp_path_systemApplications() {
@@ -141,6 +147,15 @@ final class AppBundleReaderTests: XCTestCase {
         XCTAssertTrue(AppBundleReader.isSystemApp(
             url: URL(fileURLWithPath: "/Library/Apple/SomeApp.app"),
             bundleID: nil
+        ))
+    }
+
+    func test_isSystemApp_appleBundleID_inUserApplications_notFlagged() {
+        // Xcode-like case: Apple bundle ID, but installed at /Applications/Xcode.app.
+        // Path doesn't start with /System/ → not system, user can uninstall.
+        XCTAssertFalse(AppBundleReader.isSystemApp(
+            url: URL(fileURLWithPath: "/Applications/Xcode.app"),
+            bundleID: "com.apple.dt.Xcode"
         ))
     }
 
@@ -192,5 +207,89 @@ final class AppBundleReaderTests: XCTestCase {
                 return XCTFail("expected .malformedInfoPlist, got \(error)")
             }
         }
+    }
+
+    // MARK: - Mac App Store detection
+
+    func test_isMacAppStoreApp_receiptPresent_returnsTrue() throws {
+        let url = try makeFakeApp(name: "FromStore", plist: [
+            "CFBundleIdentifier": "com.example.fromstore",
+            "CFBundleName": "FromStore",
+        ])
+        let receiptDir = url.appendingPathComponent("Contents/_MASReceipt", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptDir, withIntermediateDirectories: true)
+        try Data("fake-receipt-bytes".utf8).write(to: receiptDir.appendingPathComponent("receipt"))
+
+        XCTAssertTrue(AppBundleReader.isMacAppStoreApp(at: url))
+    }
+
+    func test_isMacAppStoreApp_noReceipt_returnsFalse() throws {
+        let url = try makeFakeApp(name: "Sideloaded", plist: [
+            "CFBundleIdentifier": "com.example.sideloaded",
+        ])
+        XCTAssertFalse(AppBundleReader.isMacAppStoreApp(at: url))
+    }
+
+    func test_isMacAppStoreApp_receiptDirWithoutFile_returnsFalse() throws {
+        // Empty `_MASReceipt/` dir with no `receipt` file inside is NOT a MAS install.
+        let url = try makeFakeApp(name: "Half", plist: ["CFBundleIdentifier": "com.example.half"])
+        try FileManager.default.createDirectory(
+            at: url.appendingPathComponent("Contents/_MASReceipt", isDirectory: true),
+            withIntermediateDirectories: true
+        )
+        XCTAssertFalse(AppBundleReader.isMacAppStoreApp(at: url))
+    }
+
+    func test_readMetadata_setsIsFromAppStore_whenReceiptPresent() throws {
+        let url = try makeFakeApp(name: "FromStore", plist: [
+            "CFBundleIdentifier": "com.example.fromstore",
+            "CFBundleName": "FromStore",
+            "CFBundleShortVersionString": "1.0",
+        ])
+        let receiptDir = url.appendingPathComponent("Contents/_MASReceipt", isDirectory: true)
+        try FileManager.default.createDirectory(at: receiptDir, withIntermediateDirectories: true)
+        try Data(count: 8).write(to: receiptDir.appendingPathComponent("receipt"))
+
+        let app = try reader.readMetadata(at: url)
+        XCTAssertTrue(app.isFromAppStore)
+        XCTAssertTrue(app.isFromTrustedSource, "MAS apps are trusted")
+    }
+
+    func test_readMetadata_isFromAppStoreFalse_whenNoReceipt() throws {
+        let url = try makeFakeApp(name: "Sideloaded", plist: [
+            "CFBundleIdentifier": "com.example.sideloaded",
+            "CFBundleName": "Sideloaded",
+        ])
+        let app = try reader.readMetadata(at: url)
+        XCTAssertFalse(app.isFromAppStore)
+        XCTAssertFalse(app.isFromTrustedSource,
+                       "sideloaded non-system non-MAS app is NOT trusted by default")
+    }
+
+    func test_systemApp_isTrustedEvenWithoutReceipt() throws {
+        // A real system app (path under /System/) has no MAS receipt but is
+        // still trusted. We exercise this by calling the path-based detector
+        // directly with a /System/ URL — we can't create a fake bundle there
+        // from a test (no permissions), so this verifies the contract via
+        // the static detector + the InstalledApp model.
+        XCTAssertTrue(AppBundleReader.isSystemApp(
+            url: URL(fileURLWithPath: "/System/Applications/FakeCalculator.app"),
+            bundleID: "com.apple.calculator"
+        ))
+        let synthetic = InstalledApp(
+            id: UUID(),
+            appURL: URL(fileURLWithPath: "/System/Applications/FakeCalculator.app"),
+            name: "FakeCalculator",
+            bundleIdentifier: "com.apple.calculator",
+            version: "1.0",
+            executableName: nil,
+            size: 0,
+            isSystemApp: true,
+            canUninstall: false,
+            isFromAppStore: false
+        )
+        XCTAssertFalse(synthetic.isFromAppStore)
+        XCTAssertTrue(synthetic.isFromTrustedSource,
+                      "system apps are trusted via isSystemApp, not isFromAppStore")
     }
 }
